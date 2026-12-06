@@ -30,6 +30,7 @@ on:
           - oneplus_n6_b
           - oneplus_n6x_b
           - oneplus_12_b
+          - oneplus_12_v
           - oneplus_pad_go_2_b
           - oneplus_turbo_6x_b
           - oneplus_nord_ce4_lite_5g_b
@@ -300,9 +301,21 @@ jobs:
             done
             return 1
           }
-          if ! check_repo "${REPOS["OnePlusOSS"]}"; then
-            if ! check_repo "${REPOS["Dynamic"]}"; then
-              check_repo "${REPOS["Appendix"]}"
+          if [[ "$FILE" == "oneplus_12_v" ]]; then
+            # 固定自定义清单，不允许回退到其他仓库
+            FOUND_REPO="SheepChef"
+            FOUND_REPO_NAME="kernel_manifest"
+            FOUND_BRANCH="oneplus/sm8650"
+            MANIFEST_REVISION="561811e9ef902f449638c7ee7c472e06fc6c94d9"
+            MANIFEST_RAW="https://raw.githubusercontent.com/${FOUND_REPO}/${FOUND_REPO_NAME}/${MANIFEST_REVISION}"
+            curl -fLsS -o "$XML_PATH" "${MANIFEST_RAW}/${FILE}.xml"
+            curl -fLsS -o "$README_PATH" "${MANIFEST_RAW}/README.md"
+            echo "MANIFEST_REVISION=$MANIFEST_REVISION" >> "$GITHUB_ENV"
+          else
+            if ! check_repo "${REPOS["OnePlusOSS"]}"; then
+              if ! check_repo "${REPOS["Dynamic"]}"; then
+                check_repo "${REPOS["Appendix"]}"
+              fi
             fi
           fi
           if [[ -z "$FOUND_REPO" || ! -s "$XML_PATH" ]]; then
@@ -313,13 +326,19 @@ jobs:
           echo "MANIFEST_REPO_NAME=$FOUND_REPO_NAME" >> "$GITHUB_ENV"
           echo "MANIFEST_BRANCH=$FOUND_BRANCH" >> "$GITHUB_ENV"
 
-          # 解析 revision 字符串
-          REVISION=$(grep -oP '<project[^>]+revision="\K[^"]+' "$XML_PATH" | head -n1 || true)
           echo "解析 FILE 获取 CPU 和 ANDROID_VERSION..."
-          # 提取 CPU
-          CPU=$(echo "$REVISION" | sed -E 's#^(oneplus|realme|oppo)/([^_]+).*#\2#')
-          # 提取 ANDROID_VERSION
-          ANDROID_VERSION=$(echo "$REVISION" | grep -oP '\d+\.\d+(\.\d+)?')
+          if [[ "$FILE" == "oneplus_12_v" ]]; then
+            # 固定 SHA 无法解析机型及系统版本
+            CPU="sm8650"
+            ANDROID_VERSION="15.0.0"
+          else
+            # 解析 revision 字符串
+            REVISION=$(grep -oP '<project[^>]+revision="\K[^"]+' "$XML_PATH" | head -n1 || true)
+            # 提取 CPU
+            CPU=$(echo "$REVISION" | sed -E 's#^(oneplus|realme|oppo)/([^_]+).*#\2#')
+            # 提取 ANDROID_VERSION
+            ANDROID_VERSION=$(echo "$REVISION" | grep -oP '\d+\.\d+(\.\d+)?')
+          fi
           if [[ -n "$CPU" && -n "$ANDROID_VERSION" ]]; then
             echo "✅ CPU=$CPU, ANDROID_VERSION=$ANDROID_VERSION"
             echo "CPU=$CPU" >> $GITHUB_ENV
@@ -491,14 +510,22 @@ jobs:
           FILE: ${{ github.event.inputs.FILE }}
         run: |
           cd kernel_workspace
-          mkdir -p .repo/manifests
-          cp "$GITHUB_WORKSPACE/.repo/manifests_fallback/${FILE}.xml" ".repo/manifests/${FILE}.xml"
           BASE_URL="https://github.com/${MANIFEST_REPO}/${MANIFEST_REPO_NAME}.git"
 
           echo "使用$MANIFEST_REPO/$MANIFEST_REPO_NAME($MANIFEST_BRANCH)初始化仓库..."
-          repo init -u "$BASE_URL" -b "$MANIFEST_BRANCH" -m "${FILE}.xml" --depth=1 --no-clone-bundle --no-tags
-          sed -i -e '/prebuilts\/asuite"/{/ks-kernel\.lnx\.5\.0\.r3-rel/d}' -e '/tools\/tradefederation\/prebuilts"/{/ks-kernel\.lnx\.5\.0\.r3-rel/d}' ".repo/manifests/${FILE}.xml"
-          repo sync -c -j$(nproc) --no-clone-bundle --no-tags --force-sync
+          if [[ "$FILE" == "oneplus_12_v" ]]; then
+            repo init -u "$BASE_URL" -b "${MANIFEST_REVISION:?Missing manifest revision}" --manifest-upstream-branch "$MANIFEST_BRANCH" -m "${FILE}.xml" --depth=1 --no-clone-bundle --no-tags
+            cmp "$GITHUB_WORKSPACE/.repo/manifests_fallback/${FILE}.xml" ".repo/manifests/${FILE}.xml"
+            repo sync -c -j$(nproc) --no-clone-bundle --no-tags --force-sync
+            # 检查所有源码仓库实际检出的提交与清单完全一致
+            repo forall -e -c 'ACTUAL=$(git rev-parse HEAD) && test "$ACTUAL" = "$REPO_RREV" || { echo "Revision mismatch: $REPO_PATH ($ACTUAL != $REPO_RREV)" >&2; exit 1; }'
+          else
+            mkdir -p .repo/manifests
+            cp "$GITHUB_WORKSPACE/.repo/manifests_fallback/${FILE}.xml" ".repo/manifests/${FILE}.xml"
+            repo init -u "$BASE_URL" -b "$MANIFEST_BRANCH" -m "${FILE}.xml" --depth=1 --no-clone-bundle --no-tags
+            sed -i -e '/prebuilts\/asuite"/{/ks-kernel\.lnx\.5\.0\.r3-rel/d}' -e '/tools\/tradefederation\/prebuilts"/{/ks-kernel\.lnx\.5\.0\.r3-rel/d}' ".repo/manifests/${FILE}.xml"
+            repo sync -c -j$(nproc) --no-clone-bundle --no-tags --force-sync
+          fi
 
           KERNEL_REPOS=""
           KERNEL_REPOS_PATH=$(find . -type f -name "build.config.msm.common" | head -n 1)
